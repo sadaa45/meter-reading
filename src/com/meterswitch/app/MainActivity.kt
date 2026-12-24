@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -34,7 +35,8 @@ import kotlin.math.roundToInt
 data class MeterConfig(
     val id: String,
     val label: String,
-    val accentColor: Int
+    val accentColor: Int,
+    val isSharedPair: Boolean = false
 )
 
 private data class MeterSnapshot(
@@ -45,7 +47,11 @@ private data class MeterSnapshot(
     val consumed: Double,
     val avgPerDay: Double,
     val daysLeft: Int,
-    val stopReading: Double
+    val stopReading: Double,
+    val isStopped: Boolean,
+    val isDimmed: Boolean,
+    val frozenReading: Double,
+    val frozenConsumed: Double
 )
 
 private data class ThemePalette(
@@ -64,6 +70,8 @@ private data class ThemePalette(
     val clearShadow: Int,
     val resetFace: Int,
     val resetShadow: Int,
+    val stopFace: Int,
+    val stopShadow: Int,
     val primaryAccent: Int,
     val secondaryAccent: Int,
     val tertiaryAccent: Int
@@ -107,12 +115,15 @@ class MainActivity : Activity() {
         (value * resources.displayMetrics.density).roundToInt()
 
     private fun buildMeters(palette: ThemePalette) = listOf(
-        MeterConfig("219800", "Meter-1", palette.primaryAccent),
-        MeterConfig("221900", "Meter 2 Plot", palette.secondaryAccent),
-        MeterConfig("219700", "Meter 3 Jamshaid", palette.tertiaryAccent)
+        MeterConfig("219800", "Meter-1", palette.primaryAccent, isSharedPair = true),
+        MeterConfig("221900", "Meter 2 Plot", palette.secondaryAccent, isSharedPair = true),
+        MeterConfig("219700", "Meter 3 Jamshaid", palette.tertiaryAccent, isSharedPair = false)
     )
 
     private fun prefs() = getSharedPreferences("meterswitch_prefs", Context.MODE_PRIVATE)
+
+    private fun activeSharedMeterId(): String =
+        prefs().getString("active_shared_meter", "219800") ?: "219800"
 
     private fun formatSwitchDate(daysLeft: Int): String {
         val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, daysLeft) }
@@ -138,6 +149,8 @@ class MainActivity : Activity() {
                 clearShadow = Color.parseColor("#3A3027"),
                 resetFace = darkBrown,
                 resetShadow = Color.parseColor("#241C16"),
+                stopFace = Color.parseColor("#8A4B38"),
+                stopShadow = Color.parseColor("#4A251B"),
                 primaryAccent = sage,
                 secondaryAccent = sand,
                 tertiaryAccent = taupe
@@ -159,6 +172,8 @@ class MainActivity : Activity() {
                 clearShadow = Color.parseColor("#6E6254"),
                 resetFace = darkBrown,
                 resetShadow = Color.parseColor("#2B221B"),
+                stopFace = Color.parseColor("#9C4A33"),
+                stopShadow = Color.parseColor("#5C2A1C"),
                 primaryAccent = olive,
                 secondaryAccent = darkBrown,
                 tertiaryAccent = taupe
@@ -186,6 +201,9 @@ class MainActivity : Activity() {
         val target = p.getFloat("target_${meter.id}", 95f).toDouble().coerceAtLeast(1.0)
         val savedAvg = p.getFloat("avg_${meter.id}", -1f).toDouble()
 
+        val isStopped = p.getBoolean("stopped_${meter.id}", false)
+        val isDimmed = meter.isSharedPair && meter.id != activeSharedMeterId()
+
         val consumed = max(0.0, current - base)
         val avgPerDay = when {
             savedAvg >= 0.0 -> savedAvg
@@ -193,11 +211,21 @@ class MainActivity : Activity() {
             else -> 0.0
         }
         val remaining = max(0.0, target - consumed)
-        val daysLeft = when {
+        val computedDaysLeft = when {
             remaining <= 0.0 -> 0
             avgPerDay > 0.05 -> ceil(remaining / avgPerDay).toInt()
             else -> 30
         }
+
+        val daysLeft = if (isStopped) {
+            p.getInt("frozen_days_${meter.id}", computedDaysLeft)
+        } else {
+            computedDaysLeft
+        }
+
+        val frozenReading = p.getFloat("stop_reading_${meter.id}", current.toFloat()).toDouble()
+        val frozenConsumed = p.getFloat("stop_consumed_${meter.id}", consumed.toFloat()).toDouble()
+
         return MeterSnapshot(
             config = meter,
             base = base,
@@ -206,8 +234,40 @@ class MainActivity : Activity() {
             consumed = consumed,
             avgPerDay = avgPerDay,
             daysLeft = daysLeft,
-            stopReading = base + target
+            stopReading = base + target,
+            isStopped = isStopped,
+            isDimmed = isDimmed,
+            frozenReading = frozenReading,
+            frozenConsumed = frozenConsumed
         )
+    }
+
+    private fun setMeterStopped(meterId: String, stop: Boolean, elapsedDays: Int) {
+        val p = prefs()
+        val meter = meters.first { it.id == meterId }
+        val snap = snapshotFor(meter, elapsedDays)
+        val editor = p.edit()
+        if (stop) {
+            editor
+                .putBoolean("stopped_$meterId", true)
+                .putInt("frozen_days_$meterId", snap.daysLeft)
+                .putFloat("stop_reading_$meterId", snap.current.toFloat())
+                .putFloat("stop_consumed_$meterId", snap.consumed.toFloat())
+        } else {
+            editor.putBoolean("stopped_$meterId", false)
+        }
+        editor.apply()
+    }
+
+    private fun switchSharedMeters() {
+        val elapsedDays = daysSinceLastEighth()
+        val currentActive = activeSharedMeterId()
+        val nextActive = if (currentActive == "219800") "221900" else "219800"
+
+        setMeterStopped(currentActive, true, elapsedDays)
+        setMeterStopped(nextActive, false, elapsedDays)
+        prefs().edit().putString("active_shared_meter", nextActive).apply()
+        refreshUi()
     }
 
     private fun roundedBg(fillColor: Int, strokeColor: Int? = null, radiusDp: Int = 18): GradientDrawable {
@@ -253,6 +313,132 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun buildMeterCard(snap: MeterSnapshot, palette: ThemePalette, ringSize: Int): View {
+        val meter = snap.config
+        val wrapper = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+
+        val rowCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = poppedButtonBg(palette.cardBg, palette.border, 24, 5)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(12), dp(14), dp(14), dp(18))
+            setOnClickListener { openReadingDialog(meter) }
+        }
+
+        val ringView = MeterRingView(
+            context = this,
+            meter = meter,
+            palette = palette,
+            consumed = snap.consumed,
+            targetUnits = snap.target,
+            daysLeft = snap.daysLeft,
+            isStopped = snap.isStopped,
+            density = resources.displayMetrics.density
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(ringSize, ringSize)
+            setOnClickListener { openReadingDialog(meter) }
+        }
+
+        val infoColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(12)
+            }
+        }
+
+        infoColumn.addView(TextView(this).apply {
+            text = meter.label
+            textSize = 19f
+            setTextColor(palette.textPrimary)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+
+        infoColumn.addView(TextView(this).apply {
+            text = meter.id
+            textSize = 14f
+            setTextColor(meter.accentColor)
+            typeface = Typeface.MONOSPACE
+            setPadding(0, dp(2), 0, dp(8))
+        })
+
+        if (snap.isStopped) {
+            infoColumn.addView(TextView(this).apply {
+                text = "Stopped @ ${snap.frozenReading.toInt()} · ${snap.frozenConsumed.toInt()}u"
+                textSize = 11f
+                setTextColor(palette.textSecondary)
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
+
+        val stopBtn = Button(this).apply {
+            text = if (snap.isStopped) "Resume" else "Stop"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(
+                if (snap.isStopped) palette.buttonFace else palette.stopFace,
+                if (snap.isStopped) palette.buttonShadow else palette.stopShadow,
+                12,
+                3
+            )
+            setTextColor(cream)
+            elevation = dp(3).toFloat()
+            stateListAnimator = null
+            setPadding(dp(16), dp(6), dp(16), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                val elapsed = daysSinceLastEighth()
+                setMeterStopped(meter.id, !snap.isStopped, elapsed)
+                refreshUi()
+            }
+        }
+        infoColumn.addView(stopBtn)
+
+        rowCard.addView(ringView)
+        rowCard.addView(infoColumn)
+        wrapper.addView(rowCard)
+
+        if (snap.isDimmed) {
+            val blackoutOverlay = View(this).apply {
+                background = roundedBg(Color.argb(145, 10, 9, 8), null, 24)
+                isClickable = true
+                setOnClickListener { openReadingDialog(meter) }
+            }
+            val tag = TextView(this).apply {
+                text = "OFF · TAP TO VIEW"
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cream)
+                background = roundedBg(Color.argb(215, 78, 64, 53), null, 10)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    topMargin = dp(10)
+                    rightMargin = dp(12)
+                }
+            }
+            wrapper.addView(blackoutOverlay, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            wrapper.addView(tag)
+        }
+
+        return wrapper
+    }
+
     private fun refreshUi() {
         val p = prefs()
         val palette = currentPalette()
@@ -261,7 +447,7 @@ class MainActivity : Activity() {
         val elapsedDays = daysSinceLastEighth()
         val snapshots = meters.map { snapshotFor(it, elapsedDays) }
         val screenW = resources.displayMetrics.widthPixels
-        val ringSize = (screenW * 0.44f).toInt().coerceIn(dp(140), dp(220))
+        val ringSize = (screenW * 0.41f).toInt().coerceIn(dp(130), dp(200))
 
         rootScroll.setBackgroundColor(palette.bg)
         verticalStack.removeAllViews()
@@ -288,7 +474,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Auto-saved · 8th cycle"
+            text = "Active: ${activeSharedMeterId()} · 8th cycle"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
@@ -321,7 +507,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(18)
+                bottomMargin = dp(16)
             }
         }
         chartCard.addView(TextView(this).apply {
@@ -334,69 +520,37 @@ class MainActivity : Activity() {
         chartCard.addView(MeterComparisonChartView(this, snapshots, palette, resources.displayMetrics.density).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(156)
+                dp(152)
             )
         })
         verticalStack.addView(chartCard)
 
-        for (snap in snapshots) {
-            val meter = snap.config
-            val rowCard = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = poppedButtonBg(palette.cardBg, palette.border, 24, 5)
-                elevation = dp(4).toFloat()
-                stateListAnimator = null
-                setPadding(dp(12), dp(14), dp(16), dp(19))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(16)
-                }
-                setOnClickListener { openReadingDialog(meter) }
-            }
+        verticalStack.addView(buildMeterCard(snapshots[0], palette, ringSize))
 
-            val ringView = MeterRingView(
-                context = this,
-                meter = meter,
-                palette = palette,
-                consumed = snap.consumed,
-                targetUnits = snap.target,
-                daysLeft = snap.daysLeft,
-                density = resources.displayMetrics.density
+        val switchBar = Button(this).apply {
+            val activeId = activeSharedMeterId()
+            val nextLabel = if (activeId == "219800") "Meter 2 Plot" else "Meter-1"
+            text = "Switch Meter  →  $nextLabel"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 18, 5)
+            setTextColor(palette.buttonText)
+            elevation = dp(5).toFloat()
+            stateListAnimator = null
+            setPadding(dp(18), dp(12), dp(18), dp(17))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                layoutParams = LinearLayout.LayoutParams(ringSize, ringSize)
-                setOnClickListener { openReadingDialog(meter) }
+                topMargin = dp(2)
+                bottomMargin = dp(14)
             }
-
-            val labelColumn = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    leftMargin = dp(14)
-                }
-            }
-
-            labelColumn.addView(TextView(this).apply {
-                text = meter.label
-                textSize = 20f
-                setTextColor(palette.textPrimary)
-                typeface = Typeface.DEFAULT_BOLD
-            })
-
-            labelColumn.addView(TextView(this).apply {
-                text = meter.id
-                textSize = 15f
-                setTextColor(meter.accentColor)
-                typeface = Typeface.MONOSPACE
-                setPadding(0, dp(4), 0, 0)
-            })
-
-            rowCard.addView(ringView)
-            rowCard.addView(labelColumn)
-            verticalStack.addView(rowCard)
+            setOnClickListener { switchSharedMeters() }
         }
+        verticalStack.addView(switchBar)
+
+        verticalStack.addView(buildMeterCard(snapshots[1], palette, ringSize))
+        verticalStack.addView(buildMeterCard(snapshots[2], palette, ringSize))
     }
 
     private fun openReadingDialog(meter: MeterConfig) {
@@ -442,11 +596,11 @@ class MainActivity : Activity() {
         })
 
         val autoBadge = TextView(this).apply {
-            text = "AUTO-SAVED"
+            text = if (snap.isStopped) "STOPPED" else "AUTO-SAVED"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(palette.buttonText)
-            background = roundedBg(palette.buttonFace, null, 10)
+            setTextColor(cream)
+            background = roundedBg(if (snap.isStopped) palette.stopFace else palette.buttonFace, null, 10)
             setPadding(dp(10), dp(5), dp(10), dp(5))
         }
         topHeader.addView(titleGroup)
@@ -467,6 +621,7 @@ class MainActivity : Activity() {
         val avgVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
         val stopVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
         val switchVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
+        val statusVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textSecondary) }
 
         fun addStatRow(label: String, valueView: TextView) {
             val line = LinearLayout(this).apply {
@@ -487,6 +642,7 @@ class MainActivity : Activity() {
         addStatRow("Daily average", avgVal)
         addStatRow("Stop reading", stopVal)
         addStatRow("Change by", switchVal)
+        addStatRow("Meter status", statusVal)
         box.addView(statsCard)
 
         fun updateStatsCard() {
@@ -496,7 +652,14 @@ class MainActivity : Activity() {
             avgVal.text = "${String.format(Locale.US, "%.2f", snap.avgPerDay)} u/day"
             stopVal.text = "${snap.stopReading.toInt()}"
             val dateStr = if (snap.avgPerDay > 0.05) formatSwitchDate(snap.daysLeft) else "Set baseline & avg"
-            switchVal.text = "$dateStr (${snap.daysLeft}d)"
+            switchVal.text = if (snap.isStopped) "Frozen (${snap.daysLeft}d)" else "$dateStr (${snap.daysLeft}d)"
+            statusVal.text = if (snap.isStopped) {
+                "Stopped @ ${snap.frozenReading.toInt()} (${snap.frozenConsumed.toInt()}u)"
+            } else {
+                "Running"
+            }
+            autoBadge.text = if (snap.isStopped) "STOPPED" else "AUTO-SAVED"
+            autoBadge.background = roundedBg(if (snap.isStopped) palette.stopFace else palette.buttonFace, null, 10)
         }
 
         fun styledInput(caption: String, hintText: String, initialValue: String): EditText {
@@ -558,7 +721,6 @@ class MainActivity : Activity() {
                 }
                 editor.apply()
 
-                autoBadge.text = "SAVED"
                 updateStatsCard()
                 refreshUi()
             }
@@ -569,15 +731,6 @@ class MainActivity : Activity() {
         avgInput.addTextChangedListener(autoSaveWatcher)
 
         updateStatsCard()
-
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(18) }
-        }
 
         val dialog = AlertDialog.Builder(this)
             .setView(dialogScroll)
@@ -592,19 +745,51 @@ class MainActivity : Activity() {
         ): Button {
             return Button(this).apply {
                 text = label
-                textSize = 13f
+                textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 background = poppedButtonBg(face, shadow, 14, 4)
                 setTextColor(textCol)
                 elevation = dp(4).toFloat()
                 stateListAnimator = null
-                setPadding(dp(12), dp(10), dp(12), dp(14))
+                setPadding(dp(8), dp(10), dp(8), dp(14))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(4)
-                    marginEnd = dp(4)
+                    marginStart = dp(3)
+                    marginEnd = dp(3)
                 }
                 setOnClickListener { onClick() }
             }
+        }
+
+        val stopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+
+        val dialogStopBtn = makeActionBtn(
+            if (snap.isStopped) "Resume Meter" else "Stop Meter",
+            if (snap.isStopped) palette.buttonFace else palette.stopFace,
+            if (snap.isStopped) palette.buttonShadow else palette.stopShadow,
+            cream
+        ) {
+            val nextStopped = !snapshotFor(meter, elapsedDays).isStopped
+            setMeterStopped(meter.id, nextStopped, elapsedDays)
+            updateStatsCard()
+            refreshUi()
+            dialog.dismiss()
+        }
+        stopRow.addView(dialogStopBtn)
+        box.addView(stopRow)
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
         }
 
         actionsRow.addView(makeActionBtn("Clear", palette.clearFace, palette.clearShadow, cream) {
@@ -615,7 +800,6 @@ class MainActivity : Activity() {
             updatingInputs = true
             avgInput.setText("")
             updatingInputs = false
-            autoBadge.text = "CLEARED"
             updateStatsCard()
             refreshUi()
         })
@@ -625,6 +809,10 @@ class MainActivity : Activity() {
                 .remove("base_${meter.id}")
                 .remove("curr_${meter.id}")
                 .remove("avg_${meter.id}")
+                .remove("stopped_${meter.id}")
+                .remove("frozen_days_${meter.id}")
+                .remove("stop_reading_${meter.id}")
+                .remove("stop_consumed_${meter.id}")
                 .putFloat("target_${meter.id}", 95f)
                 .apply()
             updatingInputs = true
@@ -632,7 +820,6 @@ class MainActivity : Activity() {
             targetInput.setText("95")
             avgInput.setText("")
             updatingInputs = false
-            autoBadge.text = "RESET"
             updateStatsCard()
             refreshUi()
         })
@@ -721,6 +908,7 @@ private class MeterRingView(
     private val consumed: Double,
     private val targetUnits: Double,
     private val daysLeft: Int,
+    private val isStopped: Boolean,
     private val density: Float
 ) : View(context) {
 
@@ -744,7 +932,7 @@ private class MeterRingView(
         typeface = Typeface.DEFAULT_BOLD
     }
     private val daysPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = meter.accentColor
+        color = if (isStopped) palette.textSecondary else meter.accentColor
         textSize = dp(14f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
@@ -770,7 +958,7 @@ private class MeterRingView(
         val cx = width / 2f
         val cy = height / 2f
         canvas.drawText(meter.id, cx, cy - dp(14f), idPaint)
-        canvas.drawText("${daysLeft}d left", cx, cy + dp(4f), daysPaint)
+        canvas.drawText(if (isStopped) "${daysLeft}d STOP" else "${daysLeft}d left", cx, cy + dp(4f), daysPaint)
         canvas.drawText("${consumed.toInt()} u", cx, cy + dp(22f), unitsPaint)
     }
 }
