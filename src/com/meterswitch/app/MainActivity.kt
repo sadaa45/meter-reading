@@ -76,7 +76,6 @@ private data class ThemePalette(
     val resetFace: Int,
     val resetShadow: Int,
     val stopFace: Int,
-    val stopShadow: Int,
     val primaryAccent: Int,
     val secondaryAccent: Int,
     val tertiaryAccent: Int
@@ -160,7 +159,6 @@ class MainActivity : Activity() {
                 resetFace = darkBrown,
                 resetShadow = Color.parseColor("#241C16"),
                 stopFace = Color.parseColor("#8A4B38"),
-                stopShadow = Color.parseColor("#4A251B"),
                 primaryAccent = sage,
                 secondaryAccent = sand,
                 tertiaryAccent = taupe
@@ -183,7 +181,6 @@ class MainActivity : Activity() {
                 resetFace = darkBrown,
                 resetShadow = Color.parseColor("#2B221B"),
                 stopFace = Color.parseColor("#9C4A33"),
-                stopShadow = Color.parseColor("#5C2A1C"),
                 primaryAccent = olive,
                 secondaryAccent = darkBrown,
                 tertiaryAccent = taupe
@@ -297,7 +294,6 @@ class MainActivity : Activity() {
         val tuckOffsetX = dp(18).toFloat()
         val interpolator = AccelerateDecelerateInterpolator()
 
-        // Pull incoming (ON) meter above outgoing (OFF) meter while outgoing tucks behind it
         incomingView.translationZ = dp(18).toFloat()
         outgoingView.translationZ = dp(1).toFloat()
 
@@ -462,7 +458,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(meter.accentColor)
             typeface = Typeface.MONOSPACE
-            setPadding(0, dp(2), 0, dp(8))
+            setPadding(0, dp(2), 0, dp(4))
         })
 
         if (snap.isStopped) {
@@ -470,35 +466,8 @@ class MainActivity : Activity() {
                 text = "Stopped @ ${snap.frozenReading.toInt()} · ${snap.frozenConsumed.toInt()}u"
                 textSize = 11f
                 setTextColor(palette.textSecondary)
-                setPadding(0, 0, 0, dp(8))
             })
         }
-
-        val stopBtn = Button(this).apply {
-            text = if (snap.isStopped) "Resume" else "Stop"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            background = poppedButtonBg(
-                if (snap.isStopped) palette.buttonFace else palette.stopFace,
-                if (snap.isStopped) palette.buttonShadow else palette.stopShadow,
-                12,
-                3
-            )
-            setTextColor(cream)
-            elevation = dp(3).toFloat()
-            stateListAnimator = null
-            setPadding(dp(16), dp(6), dp(16), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                val elapsed = daysSinceLastEighth()
-                setMeterStopped(meter.id, !snap.isStopped, elapsed)
-                refreshUi()
-            }
-        }
-        infoColumn.addView(stopBtn)
 
         rowCard.addView(ringView)
         rowCard.addView(infoColumn)
@@ -620,7 +589,6 @@ class MainActivity : Activity() {
         })
         verticalStack.addView(chartCard)
 
-        // SWITCH button above Meter-1 on the right side
         val switchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -650,7 +618,6 @@ class MainActivity : Activity() {
         meter1Wrapper = m1Card
         meter2Wrapper = m2Card
 
-        // Active meter sits on top of the tucked/inactive meter in the shared pair
         val pairContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -880,36 +847,13 @@ class MainActivity : Activity() {
             }
         }
 
-        val stopRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
-        }
-
-        val dialogStopBtn = makeActionBtn(
-            if (snap.isStopped) "Resume Meter" else "Stop Meter",
-            if (snap.isStopped) palette.buttonFace else palette.stopFace,
-            if (snap.isStopped) palette.buttonShadow else palette.stopShadow,
-            cream
-        ) {
-            val nextStopped = !snapshotFor(meter, elapsedDays).isStopped
-            setMeterStopped(meter.id, nextStopped, elapsedDays)
-            updateStatsCard()
-            refreshUi()
-            dialog.dismiss()
-        }
-        stopRow.addView(dialogStopBtn)
-        box.addView(stopRow)
-
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            ).apply { topMargin = dp(18) }
         }
 
         actionsRow.addView(makeActionBtn("Clear", palette.clearFace, palette.clearShadow, cream) {
