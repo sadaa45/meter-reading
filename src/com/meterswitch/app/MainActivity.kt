@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,21 +30,31 @@ data class MeterConfig(
     val accentColor: Int
 )
 
+private data class ThemePalette(
+    val isDark: Boolean,
+    val bg: Int,
+    val textPrimary: Int,
+    val textSecondary: Int,
+    val ringTrack: Int,
+    val buttonBg: Int,
+    val buttonText: Int
+)
+
 class MainActivity : Activity() {
 
     private val meters = listOf(
         MeterConfig("219800", "Meter-1", Color.parseColor("#22C55E")),
-        MeterConfig("221900", "Meter 2 Plot", Color.parseColor("#38BDF8")),
-        MeterConfig("219700", "Meter 3 Jamshaid", Color.parseColor("#F59E0B"))
+        MeterConfig("221900", "Meter 2 Plot", Color.parseColor("#0284C7")),
+        MeterConfig("219700", "Meter 3 Jamshaid", Color.parseColor("#D97706"))
     )
 
+    private lateinit var rootScroll: ScrollView
     private lateinit var verticalStack: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B1120"))
+        rootScroll = ScrollView(this).apply {
             setPadding(36, 48, 36, 56)
         }
 
@@ -52,12 +63,37 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        root.addView(verticalStack)
-        setContentView(root)
+        rootScroll.addView(verticalStack)
+        setContentView(rootScroll)
         refreshUi()
     }
 
     private fun prefs() = getSharedPreferences("meterswitch_prefs", Context.MODE_PRIVATE)
+
+    private fun currentPalette(): ThemePalette {
+        val isDark = prefs().getBoolean("dark_theme", true)
+        return if (isDark) {
+            ThemePalette(
+                isDark = true,
+                bg = Color.parseColor("#0B1120"),
+                textPrimary = Color.WHITE,
+                textSecondary = Color.parseColor("#94A3B8"),
+                ringTrack = Color.parseColor("#1E293B"),
+                buttonBg = Color.parseColor("#1E293B"),
+                buttonText = Color.WHITE
+            )
+        } else {
+            ThemePalette(
+                isDark = false,
+                bg = Color.parseColor("#F1F5F9"),
+                textPrimary = Color.parseColor("#0F172A"),
+                textSecondary = Color.parseColor("#475569"),
+                ringTrack = Color.parseColor("#CBD5E1"),
+                buttonBg = Color.parseColor("#E2E8F0"),
+                buttonText = Color.parseColor("#0F172A")
+            )
+        }
+    }
 
     private fun daysSinceLastEighth(): Int {
         val now = Calendar.getInstance()
@@ -79,8 +115,36 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         val p = prefs()
+        val palette = currentPalette()
         val elapsedDays = daysSinceLastEighth()
+
+        rootScroll.setBackgroundColor(palette.bg)
         verticalStack.removeAllViews()
+
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 0, 0, 28)
+            }
+        }
+
+        val themeButton = Button(this).apply {
+            text = if (palette.isDark) "Light Theme" else "Dark Theme"
+            textSize = 14f
+            setBackgroundColor(palette.buttonBg)
+            setTextColor(palette.buttonText)
+            setPadding(32, 16, 32, 16)
+            setOnClickListener {
+                p.edit().putBoolean("dark_theme", !palette.isDark).apply()
+                refreshUi()
+            }
+        }
+        themeRow.addView(themeButton)
+        verticalStack.addView(themeRow)
 
         for (meter in meters) {
             val base = p.getFloat("base_${meter.id}", 0f).toDouble()
@@ -114,7 +178,7 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    setMargins(0, 0, 0, 44)
+                    setMargins(0, 0, 0, 12)
                 }
                 setOnClickListener { openReadingDialog(meter) }
             }
@@ -122,7 +186,7 @@ class MainActivity : Activity() {
             val titleView = TextView(this).apply {
                 text = meter.label
                 textSize = 20f
-                setTextColor(Color.WHITE)
+                setTextColor(palette.textPrimary)
                 typeface = Typeface.DEFAULT_BOLD
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f).apply {
                     setMargins(0, 0, 16, 0)
@@ -132,6 +196,7 @@ class MainActivity : Activity() {
             val ringView = MeterRingView(
                 context = this,
                 meter = meter,
+                palette = palette,
                 consumed = consumed,
                 targetUnits = targetUnits,
                 daysLeft = daysLeft
@@ -146,9 +211,9 @@ class MainActivity : Activity() {
             val statsLine = TextView(this).apply {
                 text = "Base: ${base.toInt()}  ·  Target: ${targetUnits.toInt()}u  ·  Avg: ${String.format(Locale.US, "%.1f", avgPerDay)}/d  ·  Stop: ${stopReading.toInt()}  ·  $switchDate"
                 textSize = 13f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(palette.textSecondary)
                 gravity = Gravity.CENTER
-                setPadding(8, 6, 8, 36)
+                setPadding(8, 6, 8, 40)
                 setOnClickListener { openReadingDialog(meter) }
             }
 
@@ -220,6 +285,7 @@ class MainActivity : Activity() {
 private class MeterRingView(
     context: Context,
     private val meter: MeterConfig,
+    private val palette: ThemePalette,
     private val consumed: Double,
     private val targetUnits: Double,
     private val daysLeft: Int
@@ -228,7 +294,7 @@ private class MeterRingView(
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 26f
-        color = Color.parseColor("#1E293B")
+        color = palette.ringTrack
     }
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -237,7 +303,7 @@ private class MeterRingView(
         color = meter.accentColor
     }
     private val idPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = palette.textPrimary
         textSize = 38f
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
@@ -249,7 +315,7 @@ private class MeterRingView(
         typeface = Typeface.DEFAULT_BOLD
     }
     private val unitsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CBD5E1")
+        color = palette.textSecondary
         textSize = 30f
         textAlign = Paint.Align.CENTER
     }
