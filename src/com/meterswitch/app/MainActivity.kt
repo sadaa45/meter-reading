@@ -95,6 +95,7 @@ class MainActivity : Activity() {
     private lateinit var rootScroll: ScrollView
     private lateinit var verticalStack: LinearLayout
 
+    private var sharedPairContainer: LinearLayout? = null
     private var meter1Wrapper: FrameLayout? = null
     private var meter2Wrapper: FrameLayout? = null
     private var isSwitchingMeters = false
@@ -292,60 +293,65 @@ class MainActivity : Activity() {
             return
         }
 
-        val slideDist = dp(48).toFloat()
+        val tuckOffsetY = dp(28).toFloat()
+        val tuckOffsetX = dp(18).toFloat()
         val interpolator = AccelerateDecelerateInterpolator()
 
-        // Tuck outgoing meter behind and slightly left; pull incoming meter forward
-        outgoingView.bringToFront()
+        // Pull incoming (ON) meter above outgoing (OFF) meter while outgoing tucks behind it
+        incomingView.translationZ = dp(18).toFloat()
+        outgoingView.translationZ = dp(1).toFloat()
+
         val outAnim = AnimatorSet().apply {
             playTogether(
-                ObjectAnimator.ofFloat(outgoingView, View.TRANSLATION_X, 0f, -slideDist),
-                ObjectAnimator.ofFloat(outgoingView, View.SCALE_X, 1f, 0.94f),
-                ObjectAnimator.ofFloat(outgoingView, View.SCALE_Y, 1f, 0.94f),
-                ObjectAnimator.ofFloat(outgoingView, View.ALPHA, 1f, 0.28f)
+                ObjectAnimator.ofFloat(outgoingView, View.TRANSLATION_Y, 0f, tuckOffsetY),
+                ObjectAnimator.ofFloat(outgoingView, View.TRANSLATION_X, 0f, -tuckOffsetX),
+                ObjectAnimator.ofFloat(outgoingView, View.SCALE_X, 1f, 0.93f),
+                ObjectAnimator.ofFloat(outgoingView, View.SCALE_Y, 1f, 0.93f),
+                ObjectAnimator.ofFloat(outgoingView, View.ALPHA, 1f, 0.35f)
             )
-            duration = 240L
+            duration = 250L
             this.interpolator = interpolator
         }
 
-        val inPrep = AnimatorSet().apply {
+        val inAnim = AnimatorSet().apply {
             playTogether(
-                ObjectAnimator.ofFloat(incomingView, View.TRANSLATION_X, slideDist, 0f),
-                ObjectAnimator.ofFloat(incomingView, View.SCALE_X, 0.95f, 1f),
-                ObjectAnimator.ofFloat(incomingView, View.SCALE_Y, 0.95f, 1f),
-                ObjectAnimator.ofFloat(incomingView, View.ALPHA, 0.35f, 1f)
+                ObjectAnimator.ofFloat(incomingView, View.TRANSLATION_Y, -tuckOffsetY, 0f),
+                ObjectAnimator.ofFloat(incomingView, View.TRANSLATION_X, tuckOffsetX, 0f),
+                ObjectAnimator.ofFloat(incomingView, View.SCALE_X, 0.96f, 1f),
+                ObjectAnimator.ofFloat(incomingView, View.SCALE_Y, 0.96f, 1f),
+                ObjectAnimator.ofFloat(incomingView, View.ALPHA, 0.65f, 1f)
             )
-            duration = 280L
+            duration = 260L
             this.interpolator = interpolator
         }
 
         outAnim.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
                 applySwitchState()
-                val freshIncoming = if (nextActive == "219800") meter1Wrapper else meter2Wrapper
-                val freshOutgoing = if (currentActive == "219800") meter1Wrapper else meter2Wrapper
 
-                freshOutgoing?.apply {
-                    translationX = -slideDist * 0.45f
-                    scaleX = 0.97f
-                    scaleY = 0.97f
+                val freshActive = if (nextActive == "219800") meter1Wrapper else meter2Wrapper
+                val freshTucked = if (currentActive == "219800") meter1Wrapper else meter2Wrapper
+
+                freshTucked?.apply {
+                    translationZ = dp(1).toFloat()
+                    translationY = dp(10).toFloat()
+                    scaleX = 0.96f
+                    scaleY = 0.96f
                     animate()
-                        .translationX(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(220L)
+                        .translationY(0f)
+                        .scaleX(0.98f)
+                        .scaleY(0.98f)
+                        .setDuration(200L)
                         .setInterpolator(interpolator)
                         .start()
                 }
 
-                freshIncoming?.apply {
-                    translationX = slideDist * 0.55f
-                    alpha = 0.5f
-                    bringToFront()
+                freshActive?.apply {
+                    translationZ = dp(20).toFloat()
+                    translationY = -dp(12).toFloat()
                     animate()
-                        .translationX(0f)
-                        .alpha(1f)
-                        .setDuration(240L)
+                        .translationY(0f)
+                        .setDuration(220L)
                         .setInterpolator(interpolator)
                         .withEndAction { isSwitchingMeters = false }
                         .start()
@@ -353,9 +359,8 @@ class MainActivity : Activity() {
             }
         })
 
-        incomingView.bringToFront()
         outAnim.start()
-        inPrep.start()
+        inAnim.start()
     }
 
     private fun roundedBg(fillColor: Int, strokeColor: Int? = null, radiusDp: Int = 18): GradientDrawable {
@@ -408,8 +413,9 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(12)
             }
+            translationZ = if (snap.isDimmed) dp(1).toFloat() else dp(12).toFloat()
         }
 
         val rowCard = LinearLayout(this).apply {
@@ -500,7 +506,7 @@ class MainActivity : Activity() {
 
         if (snap.isDimmed) {
             val blackoutOverlay = View(this).apply {
-                background = roundedBg(Color.argb(145, 10, 9, 8), null, 24)
+                background = roundedBg(Color.argb(155, 10, 9, 8), null, 24)
                 isClickable = true
                 setOnClickListener { openReadingDialog(meter) }
             }
@@ -534,6 +540,7 @@ class MainActivity : Activity() {
 
         val elapsedDays = daysSinceLastEighth()
         val snapshots = meters.map { snapshotFor(it, elapsedDays) }
+        val activeId = activeSharedMeterId()
         val screenW = resources.displayMetrics.widthPixels
         val ringSize = (screenW * 0.41f).toInt().coerceIn(dp(130), dp(200))
 
@@ -562,7 +569,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Active: ${activeSharedMeterId()} · 8th cycle"
+            text = "Active: $activeId · 8th cycle"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
@@ -613,7 +620,7 @@ class MainActivity : Activity() {
         })
         verticalStack.addView(chartCard)
 
-        // Switch button right above Meter-1 on the right side
+        // SWITCH button above Meter-1 on the right side
         val switchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -625,15 +632,14 @@ class MainActivity : Activity() {
             }
         }
         val switchBtn = Button(this).apply {
-            val nextLabel = if (activeSharedMeterId() == "219800") "Meter 2" else "Meter-1"
-            text = "Switch → $nextLabel"
+            text = "SWITCH"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 14, 4)
             setTextColor(palette.buttonText)
             elevation = dp(4).toFloat()
             stateListAnimator = null
-            setPadding(dp(16), dp(8), dp(16), dp(12))
+            setPadding(dp(18), dp(8), dp(18), dp(12))
             setOnClickListener { switchSharedMetersWithAnimation() }
         }
         switchRow.addView(switchBtn)
@@ -641,14 +647,30 @@ class MainActivity : Activity() {
 
         val m1Card = buildMeterCard(snapshots[0], palette, ringSize)
         val m2Card = buildMeterCard(snapshots[1], palette, ringSize)
-        val m3Card = buildMeterCard(snapshots[2], palette, ringSize)
-
         meter1Wrapper = m1Card
         meter2Wrapper = m2Card
 
-        verticalStack.addView(m1Card)
-        verticalStack.addView(m2Card)
-        verticalStack.addView(m3Card)
+        // Active meter sits on top of the tucked/inactive meter in the shared pair
+        val pairContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        if (activeId == "221900") {
+            pairContainer.addView(m2Card)
+            pairContainer.addView(m1Card)
+        } else {
+            pairContainer.addView(m1Card)
+            pairContainer.addView(m2Card)
+        }
+        sharedPairContainer = pairContainer
+        verticalStack.addView(pairContainer)
+
+        verticalStack.addView(buildMeterCard(snapshots[2], palette, ringSize))
     }
 
     private fun openReadingDialog(meter: MeterConfig) {
