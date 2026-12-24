@@ -38,7 +38,7 @@ jobs:
           find src -name "*.kt" > build/sources.txt
           kotlinc @build/sources.txt -classpath "$PLATFORM:$KOTLIN_STDLIB" -language-version 1.9 -api-version 1.9 -d build/obj
 
-          "$BUILD_TOOLS/d8" --min-api 24 --multi-dex --lib "$PLATFORM" --output build/dex $(find build/obj -name "*.class") "$KOTLIN_STDLIB"
+          "$BUILD_TOOLS/d8" --min-api 24 --lib "$PLATFORM" --output build/dex $(find build/obj -name "*.class") "$KOTLIN_STDLIB"
 
           cp build/apk/unsigned.apk build/apk/aligned.apk
           (cd build/dex && zip -qr ../apk/aligned.apk classes*.dex)
