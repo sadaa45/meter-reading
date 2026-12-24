@@ -7,6 +7,7 @@ import android.animation.ObjectAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -16,21 +17,30 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
@@ -59,6 +69,13 @@ private data class MeterSnapshot(
     val frozenConsumed: Double
 )
 
+private data class PaidBillRecord(
+    val meterId: String,
+    val meterLabel: String,
+    val amountPkr: Double,
+    val dateLabel: String
+)
+
 private data class ThemePalette(
     val isDark: Boolean,
     val bg: Int,
@@ -82,6 +99,8 @@ private data class ThemePalette(
 )
 
 class MainActivity : Activity() {
+
+    private val requestPickBackup = 4091
 
     private val sage = Color.parseColor("#A8B09A")
     private val olive = Color.parseColor("#747A5A")
@@ -118,6 +137,7 @@ class MainActivity : Activity() {
         rootScroll.addView(verticalStack)
         setContentView(rootScroll)
         refreshUi()
+        autoBackupToTxt(silent = true)
     }
 
     private fun dp(value: Int): Int =
@@ -134,10 +154,13 @@ class MainActivity : Activity() {
     private fun activeSharedMeterId(): String =
         prefs().getString("active_shared_meter", "219800") ?: "219800"
 
-    private fun formatSwitchDate(daysLeft: Int): String {
+    private fun formatExactStopDate(daysLeft: Int): String {
         val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, daysLeft) }
-        return SimpleDateFormat("EEE, MMM d", Locale.US).format(cal.time)
+        return SimpleDateFormat("EEE, MMM d, yyyy", Locale.US).format(cal.time)
     }
+
+    private fun formatTodayDate(): String =
+        SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date())
 
     private fun currentPalette(): ThemePalette {
         val isDark = prefs().getBoolean("dark_theme", true)
@@ -199,6 +222,150 @@ class MainActivity : Activity() {
         }
         val diffMs = max(0L, now.timeInMillis - lastEighth.timeInMillis)
         return max(1, ceil(diffMs / 86_400_000.0).toInt())
+    }
+
+    private fun loadPaidBills(): MutableList<PaidBillRecord> {
+        val raw = prefs().getString("paid_bills", "") ?: ""
+        if (raw.isBlank()) return mutableListOf()
+        return raw.split("\n").mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size >= 4) {
+                val amt = parts[2].toDoubleOrNull() ?: return@mapNotNull null
+                PaidBillRecord(parts[0], parts[1], amt, parts[3])
+            } else null
+        }.toMutableList()
+    }
+
+    private fun savePaidBills(list: List<PaidBillRecord>) {
+        val encoded = list.joinToString("\n") { "${it.meterId}|${it.meterLabel}|${it.amountPkr}|${it.dateLabel}" }
+        prefs().edit().putString("paid_bills", encoded).apply()
+    }
+
+    private fun backupFilePath(): File {
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        return if (downloads != null && (downloads.exists() || downloads.mkdirs())) {
+            File(downloads, "MeterSwitch_backup.txt")
+        } else {
+            File(filesDir, "MeterSwitch_backup.txt")
+        }
+    }
+
+    private fun serializeBackupText(): String {
+        val p = prefs()
+        val sb = StringBuilder()
+        sb.appendLine("METERSWITCH_BACKUP_V1")
+        sb.appendLine("dark_theme=${p.getBoolean("dark_theme", true)}")
+        sb.appendLine("active_shared_meter=${activeSharedMeterId()}")
+        for (m in meters) {
+            sb.appendLine("meter=${m.id}")
+            sb.appendLine("  base=${p.getFloat("base_${m.id}", 0f)}")
+            sb.appendLine("  curr=${p.getFloat("curr_${m.id}", 0f)}")
+            sb.appendLine("  target=${p.getFloat("target_${m.id}", 95f)}")
+            sb.appendLine("  avg=${p.getFloat("avg_${m.id}", -1f)}")
+            sb.appendLine("  stopped=${p.getBoolean("stopped_${m.id}", false)}")
+            sb.appendLine("  frozen_days=${p.getInt("frozen_days_${m.id}", 30)}")
+            sb.appendLine("  stop_reading=${p.getFloat("stop_reading_${m.id}", 0f)}")
+            sb.appendLine("  stop_consumed=${p.getFloat("stop_consumed_${m.id}", 0f)}")
+        }
+        val bills = loadPaidBills()
+        sb.appendLine("PAID_BILLS_START")
+        for (b in bills) {
+            sb.appendLine("bill|${b.meterId}|${b.meterLabel}|${b.amountPkr}|${b.dateLabel}")
+        }
+        sb.appendLine("PAID_BILLS_END")
+        return sb.toString()
+    }
+
+    private fun autoBackupToTxt(silent: Boolean = true): File? {
+        return try {
+            val content = serializeBackupText()
+            val primary = backupFilePath()
+            primary.writeText(content)
+            File(filesDir, "MeterSwitch_backup.txt").writeText(content)
+            if (!silent) {
+                Toast.makeText(this, "Saved ${primary.name}", Toast.LENGTH_SHORT).show()
+            }
+            primary
+        } catch (_: Exception) {
+            try {
+                val fallback = File(filesDir, "MeterSwitch_backup.txt")
+                fallback.writeText(serializeBackupText())
+                fallback
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun restoreFromText(text: String): Boolean {
+        if (!text.contains("METERSWITCH_BACKUP_V1")) return false
+        val p = prefs()
+        val editor = p.edit()
+        var currentMeterId: String? = null
+        val restoredBills = mutableListOf<PaidBillRecord>()
+
+        for (rawLine in text.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            when {
+                line.startsWith("dark_theme=") ->
+                    editor.putBoolean("dark_theme", line.substringAfter("=").toBoolean())
+                line.startsWith("active_shared_meter=") ->
+                    editor.putString("active_shared_meter", line.substringAfter("="))
+                line.startsWith("meter=") ->
+                    currentMeterId = line.substringAfter("=")
+                line.startsWith("bill|") -> {
+                    val parts = line.split("|")
+                    if (parts.size >= 5) {
+                        val amt = parts[3].toDoubleOrNull()
+                        if (amt != null) {
+                            restoredBills.add(PaidBillRecord(parts[1], parts[2], amt, parts[4]))
+                        }
+                    }
+                }
+                currentMeterId != null && line.contains("=") -> {
+                    val k = line.substringBefore("=").trim()
+                    val v = line.substringAfter("=").trim()
+                    val id = currentMeterId
+                    when (k) {
+                        "base" -> v.toFloatOrNull()?.let { editor.putFloat("base_$id", it) }
+                        "curr" -> v.toFloatOrNull()?.let { editor.putFloat("curr_$id", it) }
+                        "target" -> v.toFloatOrNull()?.let { editor.putFloat("target_$id", it) }
+                        "avg" -> v.toFloatOrNull()?.let { editor.putFloat("avg_$id", it) }
+                        "stopped" -> editor.putBoolean("stopped_$id", v.toBoolean())
+                        "frozen_days" -> v.toIntOrNull()?.let { editor.putInt("frozen_days_$id", it) }
+                        "stop_reading" -> v.toFloatOrNull()?.let { editor.putFloat("stop_reading_$id", it) }
+                        "stop_consumed" -> v.toFloatOrNull()?.let { editor.putFloat("stop_consumed_$id", it) }
+                    }
+                }
+            }
+        }
+        editor.apply()
+        savePaidBills(restoredBills)
+        autoBackupToTxt(silent = true)
+        refreshUi()
+        return true
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestPickBackup && resultCode == RESULT_OK) {
+            val uri: Uri? = data?.data
+            if (uri != null) {
+                try {
+                    val text = contentResolver.openInputStream(uri)?.use { input ->
+                        BufferedReader(InputStreamReader(input)).readText()
+                    } ?: ""
+                    if (restoreFromText(text)) {
+                        Toast.makeText(this, "Backup restored", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Invalid MeterSwitch backup file", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Could not read backup file", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     private fun snapshotFor(meter: MeterConfig, elapsedDays: Int): MeterSnapshot {
@@ -264,6 +431,7 @@ class MainActivity : Activity() {
             editor.putBoolean("stopped_$meterId", false)
         }
         editor.apply()
+        autoBackupToTxt(silent = true)
     }
 
     private fun switchSharedMetersWithAnimation() {
@@ -281,6 +449,7 @@ class MainActivity : Activity() {
             setMeterStopped(currentActive, true, elapsedDays)
             setMeterStopped(nextActive, false, elapsedDays)
             prefs().edit().putString("active_shared_meter", nextActive).apply()
+            autoBackupToTxt(silent = true)
             refreshUi()
         }
 
@@ -400,6 +569,201 @@ class MainActivity : Activity() {
             addState(intArrayOf(android.R.attr.state_pressed), pressed)
             addState(intArrayOf(), normal)
         }
+    }
+
+    private fun openMenuDialog() {
+        val p = prefs()
+        val palette = currentPalette()
+        val bills = loadPaidBills()
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(palette.bg)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        box.addView(TextView(this).apply {
+            text = "MeterSwitch Menu"
+            textSize = 21f
+            setTextColor(palette.textPrimary)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        box.addView(TextView(this).apply {
+            text = "Backup: ${backupFilePath().absolutePath}"
+            textSize = 11f
+            setTextColor(palette.textSecondary)
+            setPadding(0, dp(3), 0, dp(14))
+        })
+
+        val backupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+        val backupBtn = Button(this).apply {
+            text = "Save TXT Now"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 14, 4)
+            setTextColor(palette.buttonText)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(10), dp(10), dp(10), dp(14))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(5)
+            }
+            setOnClickListener { autoBackupToTxt(silent = false) }
+        }
+        val restoreBtn = Button(this).apply {
+            text = "Restore TXT"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.clearFace, palette.clearShadow, 14, 4)
+            setTextColor(cream)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(10), dp(10), dp(10), dp(14))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(5)
+            }
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/*"
+                }
+                startActivityForResult(intent, requestPickBackup)
+            }
+        }
+        backupRow.addView(backupBtn)
+        backupRow.addView(restoreBtn)
+        box.addView(backupRow)
+
+        val payCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(palette.cardBg, palette.border, 18)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+        payCard.addView(TextView(this).apply {
+            text = "Mark Bill as Paid"
+            textSize = 15f
+            setTextColor(palette.textPrimary)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        val meterLabels = meters.map { "${it.label} (${it.id})" }
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                meterLabels
+            )
+            background = roundedBg(palette.inputBg, palette.border, 12)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        payCard.addView(spinner)
+
+        val amountInput = EditText(this).apply {
+            hint = "Bill amount (PKR)"
+            setHintTextColor(palette.textSecondary)
+            setTextColor(palette.textPrimary)
+            background = roundedBg(palette.inputBg, palette.border, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        payCard.addView(amountInput)
+
+        val historyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+
+        fun renderBills() {
+            historyBox.removeAllViews()
+            val currentBills = loadPaidBills()
+            if (currentBills.isEmpty()) {
+                historyBox.addView(TextView(this).apply {
+                    text = "No paid bills recorded yet."
+                    textSize = 12f
+                    setTextColor(palette.textSecondary)
+                })
+                return
+            }
+            for (rec in currentBills.asReversed()) {
+                historyBox.addView(TextView(this).apply {
+                    text = "Paid · ${rec.meterLabel} (${rec.meterId}) — PKR ${rec.amountPkr.roundToInt()} · ${rec.dateLabel}"
+                    textSize = 12f
+                    setTextColor(palette.textPrimary)
+                    setPadding(0, dp(4), 0, dp(4))
+                })
+            }
+        }
+
+        val markPaidBtn = Button(this).apply {
+            text = "PAID"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 14, 4)
+            setTextColor(palette.buttonText)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(14), dp(10), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            setOnClickListener {
+                val amount = amountInput.text.toString().toDoubleOrNull()
+                if (amount == null || amount <= 0.0) {
+                    Toast.makeText(this@MainActivity, "Enter bill amount", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val chosen = meters[spinner.selectedItemPosition]
+                val updated = loadPaidBills().apply {
+                    add(PaidBillRecord(chosen.id, chosen.label, amount, formatTodayDate()))
+                }
+                savePaidBills(updated)
+                autoBackupToTxt(silent = true)
+                amountInput.setText("")
+                renderBills()
+                Toast.makeText(this@MainActivity, "Recorded ${chosen.label} paid", Toast.LENGTH_SHORT).show()
+            }
+        }
+        payCard.addView(markPaidBtn)
+        payCard.addView(historyBox)
+        renderBills()
+        box.addView(payCard)
+
+        val dialog = AlertDialog.Builder(this).setView(scroll).create()
+        val doneBtn = Button(this).apply {
+            text = "Done"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.resetFace, palette.resetShadow, 14, 4)
+            setTextColor(cream)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(14), dp(10), dp(14), dp(14))
+            setOnClickListener { dialog.dismiss() }
+        }
+        box.addView(doneBtn)
+        scroll.addView(box)
+
+        dialog.window?.setBackgroundDrawable(roundedBg(palette.bg, palette.border, 24))
+        dialog.show()
     }
 
     private fun buildMeterCard(snap: MeterSnapshot, palette: ThemePalette, ringSize: Int): FrameLayout {
@@ -527,13 +891,29 @@ class MainActivity : Activity() {
             }
         }
 
+        val menuButton = Button(this).apply {
+            text = "Menu"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.clearFace, palette.clearShadow, 14, 4)
+            setTextColor(cream)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(16), dp(10), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(10) }
+            setOnClickListener { openMenuDialog() }
+        }
+
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
             text = "MeterSwitch"
-            textSize = 25f
+            textSize = 24f
             setTextColor(palette.textPrimary)
             typeface = Typeface.DEFAULT_BOLD
         })
@@ -551,13 +931,15 @@ class MainActivity : Activity() {
             setTextColor(palette.buttonText)
             elevation = dp(4).toFloat()
             stateListAnimator = null
-            setPadding(dp(20), dp(10), dp(20), dp(14))
+            setPadding(dp(18), dp(10), dp(18), dp(14))
             setOnClickListener {
                 p.edit().putBoolean("dark_theme", !palette.isDark).apply()
+                autoBackupToTxt(silent = true)
                 refreshUi()
             }
         }
 
+        headerRow.addView(menuButton)
         headerRow.addView(titleCol)
         headerRow.addView(themeButton)
         verticalStack.addView(headerRow)
@@ -707,7 +1089,7 @@ class MainActivity : Activity() {
         val consumedVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD }
         val avgVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
         val stopVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
-        val switchVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
+        val stopDateVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(meter.accentColor) }
         val statusVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textSecondary) }
 
         fun addStatRow(label: String, valueView: TextView) {
@@ -728,7 +1110,7 @@ class MainActivity : Activity() {
         addStatRow("Consumed", consumedVal)
         addStatRow("Daily average", avgVal)
         addStatRow("Stop reading", stopVal)
-        addStatRow("Change by", switchVal)
+        addStatRow("Stop on date", stopDateVal)
         addStatRow("Meter status", statusVal)
         box.addView(statsCard)
 
@@ -738,8 +1120,11 @@ class MainActivity : Activity() {
             consumedVal.setTextColor(meter.accentColor)
             avgVal.text = "${String.format(Locale.US, "%.2f", snap.avgPerDay)} u/day"
             stopVal.text = "${snap.stopReading.toInt()}"
-            val dateStr = if (snap.avgPerDay > 0.05) formatSwitchDate(snap.daysLeft) else "Set baseline & avg"
-            switchVal.text = if (snap.isStopped) "Frozen (${snap.daysLeft}d)" else "$dateStr (${snap.daysLeft}d)"
+            stopDateVal.text = if (snap.avgPerDay > 0.05) {
+                "${formatExactStopDate(snap.daysLeft)} (${snap.daysLeft}d)"
+            } else {
+                "Set baseline & avg"
+            }
             statusVal.text = if (snap.isStopped) {
                 "Stopped @ ${snap.frozenReading.toInt()} (${snap.frozenConsumed.toInt()}u)"
             } else {
@@ -807,6 +1192,7 @@ class MainActivity : Activity() {
                     editor.remove("avg_${meter.id}")
                 }
                 editor.apply()
+                autoBackupToTxt(silent = true)
 
                 updateStatsCard()
                 refreshUi()
@@ -861,6 +1247,7 @@ class MainActivity : Activity() {
                 .remove("curr_${meter.id}")
                 .remove("avg_${meter.id}")
                 .apply()
+            autoBackupToTxt(silent = true)
             updatingInputs = true
             avgInput.setText("")
             updatingInputs = false
@@ -879,6 +1266,7 @@ class MainActivity : Activity() {
                 .remove("stop_consumed_${meter.id}")
                 .putFloat("target_${meter.id}", 95f)
                 .apply()
+            autoBackupToTxt(silent = true)
             updatingInputs = true
             baseInput.setText("")
             targetInput.setText("95")
