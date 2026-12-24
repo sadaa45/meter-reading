@@ -13,7 +13,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -23,11 +25,11 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class MeterConfig(
     val id: String,
@@ -43,8 +45,7 @@ private data class MeterSnapshot(
     val consumed: Double,
     val avgPerDay: Double,
     val daysLeft: Int,
-    val stopReading: Double,
-    val lastStamp: String
+    val stopReading: Double
 )
 
 private data class ThemePalette(
@@ -59,6 +60,10 @@ private data class ThemePalette(
     val buttonFace: Int,
     val buttonShadow: Int,
     val buttonText: Int,
+    val clearFace: Int,
+    val clearShadow: Int,
+    val resetFace: Int,
+    val resetShadow: Int,
     val primaryAccent: Int,
     val secondaryAccent: Int,
     val tertiaryAccent: Int
@@ -81,14 +86,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val palette = currentPalette()
-        meters = listOf(
-            MeterConfig("219800", "Meter-1", palette.primaryAccent),
-            MeterConfig("221900", "Meter 2 Plot", palette.secondaryAccent),
-            MeterConfig("219700", "Meter 3 Jamshaid", palette.tertiaryAccent)
-        )
+        meters = buildMeters(palette)
 
         rootScroll = ScrollView(this).apply {
-            setPadding(34, 46, 34, 56)
+            isFillViewport = true
+            setPadding(dp(16), dp(22), dp(16), dp(28))
         }
 
         verticalStack = LinearLayout(this).apply {
@@ -101,11 +103,16 @@ class MainActivity : Activity() {
         refreshUi()
     }
 
-    private fun prefs() = getSharedPreferences("meterswitch_prefs", Context.MODE_PRIVATE)
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).roundToInt()
 
-    private fun formatTimestamp(millis: Long): String {
-        return SimpleDateFormat("EEE, MMM d · hh:mm a", Locale.US).format(Date(millis))
-    }
+    private fun buildMeters(palette: ThemePalette) = listOf(
+        MeterConfig("219800", "Meter-1", palette.primaryAccent),
+        MeterConfig("221900", "Meter 2 Plot", palette.secondaryAccent),
+        MeterConfig("219700", "Meter 3 Jamshaid", palette.tertiaryAccent)
+    )
+
+    private fun prefs() = getSharedPreferences("meterswitch_prefs", Context.MODE_PRIVATE)
 
     private fun formatSwitchDate(daysLeft: Int): String {
         val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, daysLeft) }
@@ -118,15 +125,19 @@ class MainActivity : Activity() {
             ThemePalette(
                 isDark = true,
                 bg = Color.parseColor("#141210"),
-                cardBg = Color.parseColor("#1E1A17"),
-                inputBg = Color.parseColor("#2A2420"),
-                border = Color.parseColor("#3D352E"),
+                cardBg = Color.parseColor("#1F1B18"),
+                inputBg = Color.parseColor("#2B2521"),
+                border = Color.parseColor("#423932"),
                 textPrimary = cream,
                 textSecondary = sand,
-                ringTrack = Color.parseColor("#332C26"),
+                ringTrack = Color.parseColor("#352E28"),
                 buttonFace = olive,
-                buttonShadow = darkBrown,
+                buttonShadow = Color.parseColor("#3A3F2B"),
                 buttonText = cream,
+                clearFace = Color.parseColor("#6B5B4B"),
+                clearShadow = Color.parseColor("#3A3027"),
+                resetFace = darkBrown,
+                resetShadow = Color.parseColor("#241C16"),
                 primaryAccent = sage,
                 secondaryAccent = sand,
                 tertiaryAccent = taupe
@@ -136,14 +147,18 @@ class MainActivity : Activity() {
                 isDark = false,
                 bg = cream,
                 cardBg = Color.parseColor("#FAF7F2"),
-                inputBg = Color.parseColor("#EAE3D7"),
+                inputBg = Color.parseColor("#ECE4D8"),
                 border = taupe,
                 textPrimary = darkBrown,
                 textSecondary = olive,
-                ringTrack = Color.parseColor("#E3DACB"),
-                buttonFace = darkBrown,
-                buttonShadow = Color.parseColor("#2E251E"),
+                ringTrack = Color.parseColor("#E2D8C8"),
+                buttonFace = olive,
+                buttonShadow = Color.parseColor("#4E533A"),
                 buttonText = cream,
+                clearFace = taupe,
+                clearShadow = Color.parseColor("#6E6254"),
+                resetFace = darkBrown,
+                resetShadow = Color.parseColor("#2B221B"),
                 primaryAccent = olive,
                 secondaryAccent = darkBrown,
                 tertiaryAccent = taupe
@@ -164,56 +179,25 @@ class MainActivity : Activity() {
         return max(1, ceil(diffMs / 86_400_000.0).toInt())
     }
 
-    private fun loadHistory(meterId: String): MutableList<Pair<Long, Double>> {
-        val raw = prefs().getString("history_$meterId", "") ?: ""
-        if (raw.isBlank()) return mutableListOf()
-        return raw.split(";")
-            .mapNotNull { entry ->
-                val parts = entry.split(":")
-                if (parts.size == 2) {
-                    val t = parts[0].toLongOrNull()
-                    val v = parts[1].toDoubleOrNull()
-                    if (t != null && v != null) Pair(t, v) else null
-                } else null
-            }
-            .toMutableList()
-    }
-
-    private fun saveHistory(meterId: String, entries: List<Pair<Long, Double>>) {
-        val trimmed = entries.takeLast(30)
-        val serialized = trimmed.joinToString(";") { "${it.first}:${it.second}" }
-        prefs().edit().putString("history_$meterId", serialized).apply()
-    }
-
-    private fun computeAvgPerDay(meterId: String, consumed: Double, elapsedDays: Int): Double {
-        val history = loadHistory(meterId)
-        if (history.size >= 2) {
-            val first = history.first()
-            val last = history.last()
-            val spanDays = max(0.25, (last.first - first.first) / 86_400_000.0)
-            val delta = max(0.0, last.second - first.second)
-            if (delta > 0.0) return delta / spanDays
-        }
-        val manualAvg = prefs().getFloat("avg_${meterId}", 0f).toDouble()
-        if (manualAvg > 0.0) return manualAvg
-        return if (consumed > 0.0) consumed / elapsedDays else 0.0
-    }
-
     private fun snapshotFor(meter: MeterConfig, elapsedDays: Int): MeterSnapshot {
         val p = prefs()
         val base = p.getFloat("base_${meter.id}", 0f).toDouble()
-        val current = p.getFloat("curr_${meter.id}", 0f).toDouble()
+        val current = p.getFloat("curr_${meter.id}", base.toFloat()).toDouble()
         val target = p.getFloat("target_${meter.id}", 95f).toDouble().coerceAtLeast(1.0)
+        val savedAvg = p.getFloat("avg_${meter.id}", -1f).toDouble()
+
         val consumed = max(0.0, current - base)
-        val avgPerDay = computeAvgPerDay(meter.id, consumed, elapsedDays)
+        val avgPerDay = when {
+            savedAvg >= 0.0 -> savedAvg
+            consumed > 0.0 -> consumed / elapsedDays
+            else -> 0.0
+        }
         val remaining = max(0.0, target - consumed)
         val daysLeft = when {
             remaining <= 0.0 -> 0
             avgPerDay > 0.05 -> ceil(remaining / avgPerDay).toInt()
             else -> 30
         }
-        val history = loadHistory(meter.id)
-        val lastStamp = history.lastOrNull()?.first?.let { formatTimestamp(it) } ?: "Not logged yet"
         return MeterSnapshot(
             config = meter,
             base = base,
@@ -222,57 +206,62 @@ class MainActivity : Activity() {
             consumed = consumed,
             avgPerDay = avgPerDay,
             daysLeft = daysLeft,
-            stopReading = base + target,
-            lastStamp = lastStamp
+            stopReading = base + target
         )
     }
 
-    private fun roundedBg(fillColor: Int, strokeColor: Int? = null, radius: Float = 32f): GradientDrawable {
+    private fun roundedBg(fillColor: Int, strokeColor: Int? = null, radiusDp: Int = 18): GradientDrawable {
         return GradientDrawable().apply {
             setColor(fillColor)
-            cornerRadius = radius
-            if (strokeColor != null) setStroke(2, strokeColor)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeColor != null) setStroke(dp(1), strokeColor)
         }
     }
 
-    private fun poppedButtonBg(faceColor: Int, shadowColor: Int, radius: Float = 28f): StateListDrawable {
-        val normalShadow = GradientDrawable().apply {
+    private fun poppedButtonBg(
+        faceColor: Int,
+        shadowColor: Int,
+        radiusDp: Int = 16,
+        depthDp: Int = 4
+    ): StateListDrawable {
+        val r = dp(radiusDp).toFloat()
+        val d = dp(depthDp)
+
+        val shadow = GradientDrawable().apply {
             setColor(shadowColor)
-            cornerRadius = radius
+            cornerRadius = r
         }
-        val normalFace = GradientDrawable().apply {
+        val face = GradientDrawable().apply {
             setColor(faceColor)
-            cornerRadius = radius
+            cornerRadius = r
         }
-        val normalLayer = LayerDrawable(arrayOf(normalShadow, normalFace)).apply {
-            setLayerInset(1, 0, 0, 0, 8)
+        val normal = LayerDrawable(arrayOf(shadow, face)).apply {
+            setLayerInset(1, 0, 0, 0, d)
         }
 
         val pressedFace = GradientDrawable().apply {
             setColor(shadowColor)
-            cornerRadius = radius
+            cornerRadius = r
         }
-        val pressedLayer = LayerDrawable(arrayOf(pressedFace)).apply {
-            setLayerInset(0, 0, 6, 0, 0)
+        val pressed = LayerDrawable(arrayOf(pressedFace)).apply {
+            setLayerInset(0, 0, d, 0, 0)
         }
 
         return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), pressedLayer)
-            addState(intArrayOf(), normalLayer)
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
         }
     }
 
     private fun refreshUi() {
         val p = prefs()
         val palette = currentPalette()
-        meters = listOf(
-            MeterConfig("219800", "Meter-1", palette.primaryAccent),
-            MeterConfig("221900", "Meter 2 Plot", palette.secondaryAccent),
-            MeterConfig("219700", "Meter 3 Jamshaid", palette.tertiaryAccent)
-        )
+        meters = buildMeters(palette)
 
         val elapsedDays = daysSinceLastEighth()
         val snapshots = meters.map { snapshotFor(it, elapsedDays) }
+        val screenW = resources.displayMetrics.widthPixels
+        val ringSize = (screenW * 0.44f).toInt().coerceIn(dp(140), dp(220))
 
         rootScroll.setBackgroundColor(palette.bg)
         verticalStack.removeAllViews()
@@ -284,7 +273,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(0, 0, 0, 24)
+                bottomMargin = dp(16)
             }
         }
 
@@ -294,25 +283,25 @@ class MainActivity : Activity() {
         }
         titleCol.addView(TextView(this).apply {
             text = "MeterSwitch"
-            textSize = 26f
+            textSize = 25f
             setTextColor(palette.textPrimary)
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "95u safety · 8th reset"
-            textSize = 13f
+            text = "Auto-saved · 8th cycle"
+            textSize = 12f
             setTextColor(palette.textSecondary)
         })
 
         val themeButton = Button(this).apply {
             text = if (palette.isDark) "Light" else "Dark"
-            textSize = 14f
+            textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 26f)
+            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 14, 4)
             setTextColor(palette.buttonText)
-            elevation = 10f
+            elevation = dp(4).toFloat()
             stateListAnimator = null
-            setPadding(34, 18, 34, 24)
+            setPadding(dp(20), dp(10), dp(20), dp(14))
             setOnClickListener {
                 p.edit().putBoolean("dark_theme", !palette.isDark).apply()
                 refreshUi()
@@ -325,27 +314,27 @@ class MainActivity : Activity() {
 
         val chartCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(palette.cardBg, palette.border, 36f)
-            elevation = 8f
-            setPadding(24, 22, 24, 22)
+            background = roundedBg(palette.cardBg, palette.border, 22)
+            elevation = dp(3).toFloat()
+            setPadding(dp(14), dp(14), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(0, 0, 0, 28)
+                bottomMargin = dp(18)
             }
         }
         chartCard.addView(TextView(this).apply {
             text = "Meter Comparison"
-            textSize = 15f
+            textSize = 14f
             setTextColor(palette.textPrimary)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(4, 0, 0, 12)
+            setPadding(dp(4), 0, 0, dp(8))
         })
-        chartCard.addView(MeterComparisonChartView(this, snapshots, palette).apply {
+        chartCard.addView(MeterComparisonChartView(this, snapshots, palette, resources.displayMetrics.density).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                310
+                dp(156)
             )
         })
         verticalStack.addView(chartCard)
@@ -355,15 +344,15 @@ class MainActivity : Activity() {
             val rowCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = poppedButtonBg(palette.cardBg, palette.border, 40f)
-                elevation = 8f
+                background = poppedButtonBg(palette.cardBg, palette.border, 24, 5)
+                elevation = dp(4).toFloat()
                 stateListAnimator = null
-                setPadding(22, 24, 28, 30)
+                setPadding(dp(12), dp(14), dp(16), dp(19))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    setMargins(0, 0, 0, 28)
+                    bottomMargin = dp(16)
                 }
                 setOnClickListener { openReadingDialog(meter) }
             }
@@ -374,33 +363,34 @@ class MainActivity : Activity() {
                 palette = palette,
                 consumed = snap.consumed,
                 targetUnits = snap.target,
-                daysLeft = snap.daysLeft
+                daysLeft = snap.daysLeft,
+                density = resources.displayMetrics.density
             ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, 540, 0.58f)
+                layoutParams = LinearLayout.LayoutParams(ringSize, ringSize)
                 setOnClickListener { openReadingDialog(meter) }
             }
 
             val labelColumn = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f).apply {
-                    setMargins(22, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    leftMargin = dp(14)
                 }
             }
 
             labelColumn.addView(TextView(this).apply {
                 text = meter.label
-                textSize = 22f
+                textSize = 20f
                 setTextColor(palette.textPrimary)
                 typeface = Typeface.DEFAULT_BOLD
             })
 
             labelColumn.addView(TextView(this).apply {
                 text = meter.id
-                textSize = 16f
+                textSize = 15f
                 setTextColor(meter.accentColor)
                 typeface = Typeface.MONOSPACE
-                setPadding(0, 8, 0, 0)
+                setPadding(0, dp(4), 0, 0)
             })
 
             rowCard.addView(ringView)
@@ -413,196 +403,248 @@ class MainActivity : Activity() {
         val p = prefs()
         val palette = currentPalette()
         val elapsedDays = daysSinceLastEighth()
-        val nowMillis = Calendar.getInstance().timeInMillis
-        val snap = snapshotFor(meter, elapsedDays)
+        var snap = snapshotFor(meter, elapsedDays)
+        var updatingInputs = false
 
         val dialogScroll = ScrollView(this).apply {
             setBackgroundColor(palette.bg)
-            setPadding(34, 28, 34, 18)
+            setPadding(dp(18), dp(18), dp(18), dp(14))
         }
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        box.addView(TextView(this).apply {
-            text = meter.label
-            textSize = 23f
-            setTextColor(palette.textPrimary)
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        box.addView(TextView(this).apply {
-            text = "Meter ID · ${meter.id}"
-            textSize = 14f
-            setTextColor(meter.accentColor)
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 4, 0, 18)
-        })
-
-        val statsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg(palette.cardBg, meter.accentColor, 28f)
-            setPadding(24, 20, 24, 20)
+        val topHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                setMargins(0, 0, 0, 22)
-            }
+            ).apply { bottomMargin = dp(12) }
         }
 
-        fun statRow(label: String, value: String, valueColor: Int = palette.textPrimary) {
+        val titleGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleGroup.addView(TextView(this).apply {
+            text = meter.label
+            textSize = 21f
+            setTextColor(palette.textPrimary)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        titleGroup.addView(TextView(this).apply {
+            text = meter.id
+            textSize = 13f
+            setTextColor(meter.accentColor)
+            typeface = Typeface.MONOSPACE
+        })
+
+        val autoBadge = TextView(this).apply {
+            text = "AUTO-SAVED"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.buttonText)
+            background = roundedBg(palette.buttonFace, null, 10)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+        }
+        topHeader.addView(titleGroup)
+        topHeader.addView(autoBadge)
+        box.addView(topHeader)
+
+        val statsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(palette.cardBg, meter.accentColor, 18)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        val consumedVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD }
+        val avgVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
+        val stopVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
+        val switchVal = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(palette.textPrimary) }
+
+        fun addStatRow(label: String, valueView: TextView) {
             val line = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 6, 0, 6)
+                setPadding(0, dp(3), 0, dp(3))
             }
             line.addView(TextView(this).apply {
                 text = label
-                textSize = 14f
+                textSize = 13f
                 setTextColor(palette.textSecondary)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
-            line.addView(TextView(this).apply {
-                text = value
-                textSize = 14f
-                setTextColor(valueColor)
-                typeface = Typeface.DEFAULT_BOLD
-            })
+            line.addView(valueView)
             statsCard.addView(line)
         }
 
-        val switchDate = if (snap.avgPerDay > 0.05) formatSwitchDate(snap.daysLeft) else "Add reading"
-        statRow("Consumed", "${snap.consumed.toInt()} / ${snap.target.toInt()} u", meter.accentColor)
-        statRow("Daily average", "${String.format(Locale.US, "%.2f", snap.avgPerDay)} u/day")
-        statRow("Stop reading", "${snap.stopReading.toInt()}")
-        statRow("Change by", "$switchDate (${snap.daysLeft} d)")
-        statRow("Last logged", snap.lastStamp)
+        addStatRow("Consumed", consumedVal)
+        addStatRow("Daily average", avgVal)
+        addStatRow("Stop reading", stopVal)
+        addStatRow("Change by", switchVal)
         box.addView(statsCard)
+
+        fun updateStatsCard() {
+            snap = snapshotFor(meter, elapsedDays)
+            consumedVal.text = "${snap.consumed.toInt()} / ${snap.target.toInt()} u"
+            consumedVal.setTextColor(meter.accentColor)
+            avgVal.text = "${String.format(Locale.US, "%.2f", snap.avgPerDay)} u/day"
+            stopVal.text = "${snap.stopReading.toInt()}"
+            val dateStr = if (snap.avgPerDay > 0.05) formatSwitchDate(snap.daysLeft) else "Set baseline & avg"
+            switchVal.text = "$dateStr (${snap.daysLeft}d)"
+        }
 
         fun styledInput(caption: String, hintText: String, initialValue: String): EditText {
             box.addView(TextView(this).apply {
                 text = caption
-                textSize = 13f
+                textSize = 12f
                 setTextColor(palette.textSecondary)
-                setPadding(4, 10, 0, 6)
+                setPadding(dp(2), dp(8), 0, dp(4))
             })
             return EditText(this).apply {
                 hint = hintText
                 setHintTextColor(palette.textSecondary)
                 setTextColor(palette.textPrimary)
-                background = roundedBg(palette.inputBg, palette.border, 22f)
-                setPadding(24, 18, 24, 18)
+                background = roundedBg(palette.inputBg, palette.border, 14)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 setText(initialValue)
             }.also { box.addView(it) }
         }
 
         val baseInput = styledInput(
-            "1. Baseline (last month reading)",
+            "1. Baseline reading (where cycle starts)",
             "e.g. 14200",
             if (snap.base > 0.0) snap.base.toInt().toString() else ""
         )
         val targetInput = styledInput(
-            "2. Target units to use",
+            "2. Units to use",
             "Default 95",
             snap.target.toInt().toString()
         )
-        val currInput = styledInput(
-            "3. Current meter reading",
-            "Enter latest reading",
-            if (snap.current > 0.0) snap.current.toInt().toString() else ""
-        )
-        val deltaInput = styledInput(
-            "4. Optional 1-day delta",
-            "Leave blank to auto-calculate",
-            ""
-        )
-        val autoDateReadingInput = styledInput(
-            "5. Random-day reading (auto-date: ${formatTimestamp(nowMillis)})",
-            "Enter reading now — app detects today's date",
-            ""
+        val avgInput = styledInput(
+            "3. Average units consumed per day",
+            "Auto-uses cycle avg if blank",
+            if (p.getFloat("avg_${meter.id}", -1f) >= 0f)
+                String.format(Locale.US, "%.1f", p.getFloat("avg_${meter.id}", 0f))
+            else ""
         )
 
-        dialogScroll.addView(box)
+        val autoSaveWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingInputs) return
+                val baseVal = baseInput.text.toString().toFloatOrNull() ?: 0f
+                val targetVal = (targetInput.text.toString().toFloatOrNull() ?: 95f).coerceAtLeast(1f)
+                val avgText = avgInput.text.toString().trim()
+                val avgVal = avgText.toFloatOrNull()
+
+                val editor = p.edit()
+                    .putFloat("base_${meter.id}", baseVal)
+                    .putFloat("target_${meter.id}", targetVal)
+
+                if (avgVal != null && avgVal >= 0f) {
+                    editor.putFloat("avg_${meter.id}", avgVal)
+                    val estCurr = baseVal + (avgVal * elapsedDays)
+                    editor.putFloat("curr_${meter.id}", estCurr)
+                } else if (avgText.isEmpty()) {
+                    editor.remove("avg_${meter.id}")
+                }
+                editor.apply()
+
+                autoBadge.text = "SAVED"
+                updateStatsCard()
+                refreshUi()
+            }
+        }
+
+        baseInput.addTextChangedListener(autoSaveWatcher)
+        targetInput.addTextChangedListener(autoSaveWatcher)
+        avgInput.addTextChangedListener(autoSaveWatcher)
+
+        updateStatsCard()
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(18) }
+        }
 
         val dialog = AlertDialog.Builder(this)
             .setView(dialogScroll)
             .create()
 
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(24, 16, 24, 24)
-            setBackgroundColor(palette.bg)
-        }
-
-        fun makeActionBtn(label: String, face: Int, shadow: Int, textCol: Int, onClick: () -> Unit): Button {
+        fun makeActionBtn(
+            label: String,
+            face: Int,
+            shadow: Int,
+            textCol: Int,
+            onClick: () -> Unit
+        ): Button {
             return Button(this).apply {
                 text = label
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
-                background = poppedButtonBg(face, shadow, 22f)
+                background = poppedButtonBg(face, shadow, 14, 4)
                 setTextColor(textCol)
-                elevation = 8f
+                elevation = dp(4).toFloat()
                 stateListAnimator = null
-                setPadding(26, 14, 26, 20)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(10, 0, 0, 0) }
-                setOnClickListener {
-                    onClick()
-                    dialog.dismiss()
+                setPadding(dp(12), dp(10), dp(12), dp(14))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(4)
                 }
+                setOnClickListener { onClick() }
             }
         }
 
-        actionsRow.addView(makeActionBtn("Reset", palette.inputBg, palette.border, palette.textSecondary) {
+        actionsRow.addView(makeActionBtn("Clear", palette.clearFace, palette.clearShadow, cream) {
+            p.edit()
+                .remove("curr_${meter.id}")
+                .remove("avg_${meter.id}")
+                .apply()
+            updatingInputs = true
+            avgInput.setText("")
+            updatingInputs = false
+            autoBadge.text = "CLEARED"
+            updateStatsCard()
+            refreshUi()
+        })
+
+        actionsRow.addView(makeActionBtn("Reset", palette.resetFace, palette.resetShadow, cream) {
             p.edit()
                 .remove("base_${meter.id}")
                 .remove("curr_${meter.id}")
                 .remove("avg_${meter.id}")
-                .remove("history_${meter.id}")
                 .putFloat("target_${meter.id}", 95f)
                 .apply()
+            updatingInputs = true
+            baseInput.setText("")
+            targetInput.setText("95")
+            avgInput.setText("")
+            updatingInputs = false
+            autoBadge.text = "RESET"
+            updateStatsCard()
             refreshUi()
         })
 
-        actionsRow.addView(makeActionBtn("Cancel", palette.cardBg, palette.border, palette.textPrimary) {})
-
-        actionsRow.addView(makeActionBtn("Save", palette.buttonFace, palette.buttonShadow, palette.buttonText) {
-            val newBase = baseInput.text.toString().toFloatOrNull() ?: p.getFloat("base_${meter.id}", 0f)
-            val newTarget = (targetInput.text.toString().toFloatOrNull() ?: p.getFloat("target_${meter.id}", 95f))
-                .coerceAtLeast(1f)
-            val randomDayReading = autoDateReadingInput.text.toString().toDoubleOrNull()
-            val manualCurr = currInput.text.toString().toFloatOrNull() ?: p.getFloat("curr_${meter.id}", 0f)
-
-            val editor = p.edit()
-                .putFloat("base_${meter.id}", newBase)
-                .putFloat("target_${meter.id}", newTarget)
-
-            val updatedHistory = loadHistory(meter.id)
-            if (randomDayReading != null) {
-                if (updatedHistory.isEmpty() && manualCurr > 0f) {
-                    val seedTime = max(0L, nowMillis - elapsedDays * 86_400_000L)
-                    updatedHistory.add(Pair(seedTime, manualCurr.toDouble()))
-                }
-                updatedHistory.add(Pair(nowMillis, randomDayReading))
-                saveHistory(meter.id, updatedHistory)
-                editor.putFloat("curr_${meter.id}", randomDayReading.toFloat())
-            } else {
-                val manualDelta = deltaInput.text.toString().toFloatOrNull()
-                editor.putFloat("curr_${meter.id}", manualCurr)
-                if (manualDelta != null && manualDelta > 0f) {
-                    editor.putFloat("avg_${meter.id}", manualDelta)
-                }
-            }
-            editor.apply()
-            refreshUi()
+        actionsRow.addView(makeActionBtn("Done", palette.buttonFace, palette.buttonShadow, palette.buttonText) {
+            dialog.dismiss()
         })
 
         box.addView(actionsRow)
-        dialog.window?.setBackgroundDrawable(roundedBg(palette.bg, palette.border, 36f))
+        dialogScroll.addView(box)
+
+        dialog.window?.setBackgroundDrawable(roundedBg(palette.bg, palette.border, 24))
         dialog.show()
     }
 }
@@ -610,26 +652,29 @@ class MainActivity : Activity() {
 private class MeterComparisonChartView(
     context: Context,
     private val snapshots: List<MeterSnapshot>,
-    private val palette: ThemePalette
+    private val palette: ThemePalette,
+    private val density: Float
 ) : View(context) {
+
+    private fun dp(v: Float): Float = v * density
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.ringTrack
     }
     private val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textSecondary
-        strokeWidth = 3f
+        strokeWidth = dp(1.5f)
         style = Paint.Style.STROKE
-        pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(6f), dp(5f)), 0f)
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textSecondary
-        textSize = 26f
+        textSize = dp(11f)
         textAlign = Paint.Align.CENTER
     }
     private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textPrimary
-        textSize = 28f
+        textSize = dp(12f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
@@ -638,32 +683,33 @@ private class MeterComparisonChartView(
         super.onDraw(canvas)
         if (snapshots.isEmpty()) return
 
-        val topPad = 42f
-        val bottomPad = 56f
-        val chartHeight = max(40f, height - topPad - bottomPad)
+        val topPad = dp(22f)
+        val bottomPad = dp(26f)
+        val chartHeight = max(dp(24f), height - topPad - bottomPad)
         val maxScale = max(100.0, snapshots.maxOf { max(it.target, it.consumed) })
 
         val refTarget = snapshots.first().target
         val refY = topPad + chartHeight * (1f - (refTarget / maxScale).toFloat())
-        canvas.drawLine(12f, refY, width - 12f, refY, limitPaint)
+        canvas.drawLine(dp(6f), refY, width - dp(6f), refY, limitPaint)
 
         val slotWidth = width.toFloat() / snapshots.size
-        val barWidth = min(130f, slotWidth * 0.56f)
+        val barWidth = min(dp(58f), slotWidth * 0.56f)
+        val corner = dp(11f)
 
         snapshots.forEachIndexed { i, snap ->
             val cx = slotWidth * i + slotWidth / 2f
             val left = cx - barWidth / 2f
             val right = cx + barWidth / 2f
 
-            canvas.drawRoundRect(RectF(left, topPad, right, topPad + chartHeight), 26f, 26f, trackPaint)
+            canvas.drawRoundRect(RectF(left, topPad, right, topPad + chartHeight), corner, corner, trackPaint)
 
             val ratio = (snap.consumed / maxScale).coerceIn(0.0, 1.0).toFloat()
             val barTop = topPad + chartHeight * (1f - ratio)
             val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = snap.config.accentColor }
-            canvas.drawRoundRect(RectF(left, barTop, right, topPad + chartHeight), 26f, 26f, barPaint)
+            canvas.drawRoundRect(RectF(left, barTop, right, topPad + chartHeight), corner, corner, barPaint)
 
-            canvas.drawText("${snap.consumed.toInt()}u", cx, max(28f, barTop - 10f), valuePaint)
-            canvas.drawText(snap.config.label.substringBefore(" "), cx, height - 14f, labelPaint)
+            canvas.drawText("${snap.consumed.toInt()}u", cx, max(dp(14f), barTop - dp(5f)), valuePaint)
+            canvas.drawText(snap.config.label.substringBefore(" "), cx, height - dp(6f), labelPaint)
         }
     }
 }
@@ -674,41 +720,44 @@ private class MeterRingView(
     private val palette: ThemePalette,
     private val consumed: Double,
     private val targetUnits: Double,
-    private val daysLeft: Int
+    private val daysLeft: Int,
+    private val density: Float
 ) : View(context) {
+
+    private fun dp(v: Float): Float = v * density
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 30f
+        strokeWidth = dp(11f)
         color = palette.ringTrack
     }
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 30f
+        strokeWidth = dp(11f)
         strokeCap = Paint.Cap.ROUND
         color = meter.accentColor
     }
     private val idPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textPrimary
-        textSize = 42f
+        textSize = dp(15f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
     private val daysPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = meter.accentColor
-        textSize = 40f
+        textSize = dp(14f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
     private val unitsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textSecondary
-        textSize = 32f
+        textSize = dp(12f)
         textAlign = Paint.Align.CENTER
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val pad = 34f
+        val pad = dp(13f)
         val size = min(width, height) - pad * 2
         val left = (width - size) / 2f
         val top = (height - size) / 2f
@@ -720,8 +769,8 @@ private class MeterRingView(
 
         val cx = width / 2f
         val cy = height / 2f
-        canvas.drawText(meter.id, cx, cy - 42f, idPaint)
-        canvas.drawText("${daysLeft}d left", cx, cy + 12f, daysPaint)
-        canvas.drawText("${consumed.toInt()} u", cx, cy + 62f, unitsPaint)
+        canvas.drawText(meter.id, cx, cy - dp(14f), idPaint)
+        canvas.drawText("${daysLeft}d left", cx, cy + dp(4f), daysPaint)
+        canvas.drawText("${consumed.toInt()} u", cx, cy + dp(22f), unitsPaint)
     }
 }
