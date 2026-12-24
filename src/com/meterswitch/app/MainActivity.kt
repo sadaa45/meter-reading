@@ -1,5 +1,9 @@
 package com.meterswitch.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -18,6 +22,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -89,6 +94,10 @@ class MainActivity : Activity() {
     private lateinit var meters: List<MeterConfig>
     private lateinit var rootScroll: ScrollView
     private lateinit var verticalStack: LinearLayout
+
+    private var meter1Wrapper: FrameLayout? = null
+    private var meter2Wrapper: FrameLayout? = null
+    private var isSwitchingMeters = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -259,15 +268,94 @@ class MainActivity : Activity() {
         editor.apply()
     }
 
-    private fun switchSharedMeters() {
+    private fun switchSharedMetersWithAnimation() {
+        if (isSwitchingMeters) return
+        isSwitchingMeters = true
+
         val elapsedDays = daysSinceLastEighth()
         val currentActive = activeSharedMeterId()
         val nextActive = if (currentActive == "219800") "221900" else "219800"
 
-        setMeterStopped(currentActive, true, elapsedDays)
-        setMeterStopped(nextActive, false, elapsedDays)
-        prefs().edit().putString("active_shared_meter", nextActive).apply()
-        refreshUi()
+        val outgoingView = if (currentActive == "219800") meter1Wrapper else meter2Wrapper
+        val incomingView = if (nextActive == "219800") meter1Wrapper else meter2Wrapper
+
+        val applySwitchState = {
+            setMeterStopped(currentActive, true, elapsedDays)
+            setMeterStopped(nextActive, false, elapsedDays)
+            prefs().edit().putString("active_shared_meter", nextActive).apply()
+            refreshUi()
+        }
+
+        if (outgoingView == null || incomingView == null) {
+            applySwitchState()
+            isSwitchingMeters = false
+            return
+        }
+
+        val slideDist = dp(48).toFloat()
+        val interpolator = AccelerateDecelerateInterpolator()
+
+        // Tuck outgoing meter behind and slightly left; pull incoming meter forward
+        outgoingView.bringToFront()
+        val outAnim = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(outgoingView, View.TRANSLATION_X, 0f, -slideDist),
+                ObjectAnimator.ofFloat(outgoingView, View.SCALE_X, 1f, 0.94f),
+                ObjectAnimator.ofFloat(outgoingView, View.SCALE_Y, 1f, 0.94f),
+                ObjectAnimator.ofFloat(outgoingView, View.ALPHA, 1f, 0.28f)
+            )
+            duration = 240L
+            this.interpolator = interpolator
+        }
+
+        val inPrep = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(incomingView, View.TRANSLATION_X, slideDist, 0f),
+                ObjectAnimator.ofFloat(incomingView, View.SCALE_X, 0.95f, 1f),
+                ObjectAnimator.ofFloat(incomingView, View.SCALE_Y, 0.95f, 1f),
+                ObjectAnimator.ofFloat(incomingView, View.ALPHA, 0.35f, 1f)
+            )
+            duration = 280L
+            this.interpolator = interpolator
+        }
+
+        outAnim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                applySwitchState()
+                val freshIncoming = if (nextActive == "219800") meter1Wrapper else meter2Wrapper
+                val freshOutgoing = if (currentActive == "219800") meter1Wrapper else meter2Wrapper
+
+                freshOutgoing?.apply {
+                    translationX = -slideDist * 0.45f
+                    scaleX = 0.97f
+                    scaleY = 0.97f
+                    animate()
+                        .translationX(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(220L)
+                        .setInterpolator(interpolator)
+                        .start()
+                }
+
+                freshIncoming?.apply {
+                    translationX = slideDist * 0.55f
+                    alpha = 0.5f
+                    bringToFront()
+                    animate()
+                        .translationX(0f)
+                        .alpha(1f)
+                        .setDuration(240L)
+                        .setInterpolator(interpolator)
+                        .withEndAction { isSwitchingMeters = false }
+                        .start()
+                } ?: run { isSwitchingMeters = false }
+            }
+        })
+
+        incomingView.bringToFront()
+        outAnim.start()
+        inPrep.start()
     }
 
     private fun roundedBg(fillColor: Int, strokeColor: Int? = null, radiusDp: Int = 18): GradientDrawable {
@@ -313,14 +401,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildMeterCard(snap: MeterSnapshot, palette: ThemePalette, ringSize: Int): View {
+    private fun buildMeterCard(snap: MeterSnapshot, palette: ThemePalette, ringSize: Int): FrameLayout {
         val meter = snap.config
         val wrapper = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(14)
             }
         }
 
@@ -525,32 +613,42 @@ class MainActivity : Activity() {
         })
         verticalStack.addView(chartCard)
 
-        verticalStack.addView(buildMeterCard(snapshots[0], palette, ringSize))
-
-        val switchBar = Button(this).apply {
-            val activeId = activeSharedMeterId()
-            val nextLabel = if (activeId == "219800") "Meter 2 Plot" else "Meter-1"
-            text = "Switch Meter  →  $nextLabel"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 18, 5)
-            setTextColor(palette.buttonText)
-            elevation = dp(5).toFloat()
-            stateListAnimator = null
-            setPadding(dp(18), dp(12), dp(18), dp(17))
+        // Switch button right above Meter-1 on the right side
+        val switchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(14)
+                bottomMargin = dp(8)
             }
-            setOnClickListener { switchSharedMeters() }
         }
-        verticalStack.addView(switchBar)
+        val switchBtn = Button(this).apply {
+            val nextLabel = if (activeSharedMeterId() == "219800") "Meter 2" else "Meter-1"
+            text = "Switch → $nextLabel"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = poppedButtonBg(palette.buttonFace, palette.buttonShadow, 14, 4)
+            setTextColor(palette.buttonText)
+            elevation = dp(4).toFloat()
+            stateListAnimator = null
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+            setOnClickListener { switchSharedMetersWithAnimation() }
+        }
+        switchRow.addView(switchBtn)
+        verticalStack.addView(switchRow)
 
-        verticalStack.addView(buildMeterCard(snapshots[1], palette, ringSize))
-        verticalStack.addView(buildMeterCard(snapshots[2], palette, ringSize))
+        val m1Card = buildMeterCard(snapshots[0], palette, ringSize)
+        val m2Card = buildMeterCard(snapshots[1], palette, ringSize)
+        val m3Card = buildMeterCard(snapshots[2], palette, ringSize)
+
+        meter1Wrapper = m1Card
+        meter2Wrapper = m2Card
+
+        verticalStack.addView(m1Card)
+        verticalStack.addView(m2Card)
+        verticalStack.addView(m3Card)
     }
 
     private fun openReadingDialog(meter: MeterConfig) {
